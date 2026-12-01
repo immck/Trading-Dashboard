@@ -136,13 +136,15 @@ const code = fs.readFileSync(path.join(__dirname, "app.js"), "utf8") +
   "\n;globalThis.__loadAllSymbols = loadAllSymbols; globalThis.__loadAiStatus = loadAiStatus;" +
   "\n;globalThis.__handleAiEvent = handleAiEvent; globalThis.__askAI = askAI;" +
   "\n;globalThis.__regressionChannel = regressionChannel; globalThis.__findDivergences = findDivergences;" +
-  "\n;globalThis.__findTwoB = findTwoB; globalThis.__renderChartTools = renderChartTools;" +
+  "\n;globalThis.__findTwoB = findTwoB; globalThis.__findMxwllSignals = findMxwllSignals; globalThis.__findSMCSignals = findSMCSignals; globalThis.__renderChartTools = renderChartTools;" +
   "\n;globalThis.__lowerBound = lowerBound; globalThis.__renderEvents = renderEvents;" +
   "\n;globalThis.__showBarDigest = showBarDigest; globalThis.__eventBarIndex = eventBarIndex;" +
   "\n;globalThis.__barIndexFromClick = barIndexFromClick;" +
   "\n;globalThis.__splitTimeframes = splitTimeframes; globalThis.__enabledCategories = enabledEventCategories;" +
   "\n;globalThis.__thinByCapacity = thinByCapacity; globalThis.__syncEventMaster = syncEventMaster;" +
-  "\n;globalThis.__renderLiquidations = renderLiquidations;";
+  "\n;globalThis.__renderLiquidations = renderLiquidations;" +
+  "\n;globalThis.__calcTrendForecast = calcTrendForecast; globalThis.__calcWyckoffSetup = calcWyckoffSetup;" +
+  "\n;globalThis.__buildWyckoffPlan = buildWyckoffPlan; globalThis.__buildTrendPlan = buildTrendPlan;";
 vm.runInContext(code, ctx, { filename: "app.js" });
 
 const S = ctx.__state;
@@ -189,11 +191,45 @@ const text = id => document.getElementById(id).textContent;
   run("图表工具栏状态渲染", () => {
     ctx.__renderChartTools();
     const h = html("chartTools");
-    for (const label of ["挂单墙", "回归50", "回归100", "回归200", "背离", "2B"]) {
+    for (const label of ["挂单墙", "回归50", "回归100", "回归200", "背离", "2B", "Mxwll", "SMC"]) {
       if (!h.includes(label)) throw new Error("工具栏缺少 " + label);
     }
     if (h.includes('data-chart-tool="walls" title="历史')) throw new Error("挂单墙仍标记为未实现");
     return "功能按钮齐全";
+  });
+
+  run("威科夫 Spring 候选与多空计划", () => {
+    const old = S.chartData;
+    const n = 70, high = Array(n).fill(110), low = Array(n).fill(100), close = Array(n).fill(105), volume = Array(n).fill(100);
+    high[n - 1] = 103; low[n - 1] = 98; close[n - 1] = 102; volume[n - 1] = 140;
+    S.chartData = { bars: { high, low, close, volume } };
+    const f = { price: 101, atr: 2, trend: 1, active: false, side: 0 };
+    const w = ctx.__calcWyckoffSetup(f);
+    const p = ctx.__buildWyckoffPlan(f, w, 1, 1);
+    S.chartData = old;
+    if (!w.springCandidate || w.spring || w.side !== 0) throw new Error("单根Spring候选不应直接升级为确认信号");
+    if (p.aligned || !p.verdict.includes("观望")) throw new Error("未完成测试和SOS的Spring不得生成交易计划");
+    if (!(p.entry > p.stop && p.target1 > p.entry && p.target2 > p.target1)) throw new Error("多头入场/止损/止盈方向错误");
+    const short = ctx.__buildWyckoffPlan(f, { ...w, side: -1, upthrust: true, spring: false, signalHigh: 112, signalLow: 108 }, -1, 1);
+    if (!(short.stop > short.entry && short.target1 < short.entry && short.target2 < short.target1)) throw new Error("空头价位方向错误");
+    const noSignal = ctx.__buildWyckoffPlan(f, { ...w, side: 0, spring: false, upthrust: false, sos: false, sow: false }, 1, 1);
+    if (noSignal.aligned || !noSignal.verdict.includes("观望") || !noSignal.reason.includes("不生成入场建议")) throw new Error("无信号时不应标成对齐或生成入场建议");
+    return "Spring多单及空单价位顺序正常";
+  });
+
+  run("海龟通道突破及55根入场位", () => {
+    const old = S.chartData;
+    const n = 70, high = Array(n).fill(100), low = Array(n).fill(90), close = Array(n).fill(95), time = Array.from({ length: n }, (_, i) => i);
+    high[n - 1] = 110; close[n - 1] = 106;
+    S.chartData = { bars: { high, low, close, time }, markers: [] };
+    S.tf = "1h";
+    const f = ctx.__calcTrendForecast();
+    const p = ctx.__buildTrendPlan(f, 1, 1, 2);
+    S.chartData = old;
+    if (f.hi20 !== 100 || f.hi55 !== 100 || f.exitShort !== 110) throw new Error("入场/退出通道窗口错误");
+    if (!f.active || f.breakoutPeriod !== 55 || p.entry !== f.hi55) throw new Error("突破周期或对应入场位错误");
+    if (p.riskPerUnit !== 2 * f.n || p.addPrice !== p.entry + 0.5 * f.n || p.exitPeriod !== 20 || p.target1 !== null) throw new Error("System 2的2N止损/0.5N加仓/20根退出规则错误");
+    return "当前K线不污染入场通道，55根触发对应55根入场位";
   });
 
   run("回归通道计算", () => {
@@ -210,6 +246,26 @@ const text = id => document.getElementById(id).textContent;
     const found = ctx.__findTwoB(b);
     if (!found.some(x => x.i === 24 && x.dir === -1)) throw new Error("未检测到上破后收回");
     return "识别上破回落";
+  });
+
+  run("Mxwll结构与缺口识别", () => {
+    const n = 30, high = Array(n).fill(105), low = Array(n).fill(95), close = Array(n).fill(100);
+    high[5] = 110; low[10] = 90; close[12] = 111;
+    low[15] = 88; high[17] = 115;
+    const found = ctx.__findMxwllSignals({ high, low, close });
+    if (!found.some(x => ["HH", "LH", "HL", "LL"].includes(x.label))) throw new Error("未生成结构标签");
+    if (!found.some(x => x.label === "BOS多" || x.label === "CHoCH多")) throw new Error("未识别多头结构突破");
+    return found.map(x => x.label).join(",");
+  });
+
+  run("SMC结构与订单块识别", () => {
+    const n = 40, high = Array(n).fill(105), low = Array(n).fill(95), close = Array(n).fill(100);
+    high[8] = 112; close[12] = 114; low[20] = 88; close[25] = 86;
+    const found = ctx.__findSMCSignals({ high, low, close });
+    if (!found.some(x => x.label === "BOS多" || x.label === "OB多")) throw new Error("未识别多头BOS/订单块");
+    if (!found.some(x => x.label === "BOS空" || x.label === "OB空")) throw new Error("未识别空头BOS/订单块");
+    if (!found.some(x => x.label === "Premium" || x.label === "Discount")) throw new Error("未生成估值区标签");
+    return found.map(x => x.label).join(",");
   });
 
   run("行情条", () => {
@@ -318,9 +374,9 @@ const text = id => document.getElementById(id).textContent;
     return html("patList").length + " 字符";
   });
 
-  run("指标开关 32 个", () => {
+  run("指标开关 33 个", () => {
     const n = (html("indToolbar").match(/ind-toggle/g) || []).length;
-    if (n !== 32) throw new Error("开关数 " + n + " != 32");
+    if (n !== 33) throw new Error("开关数 " + n + " != 33");
     return n + " 个";
   });
 

@@ -406,6 +406,8 @@ button { font-family: inherit; }
 }
 .chart-legend.sub-legend { top: auto; bottom: 30%; }
 .chart-legend b { color: var(--tx); font-weight: 500; }
+.smc-zone { position: absolute; z-index: 1; pointer-events: none; border-top: 1px solid rgba(255,255,255,.18); border-bottom: 1px solid rgba(255,255,255,.18); }
+.smc-zone span { position: absolute; right: 8px; top: 1px; color: rgba(255,255,255,.75); font-size: 10px; white-space: nowrap; text-shadow: 0 1px 2px #000; }
 .loading {
   position: absolute; inset: 0; display: none; place-items: center; gap: 8px;
   background: var(--bg); z-index: 9; color: var(--tx2); font-size: 12px;
@@ -564,6 +566,17 @@ button { font-family: inherit; }
 .bt-tfbar i { position: absolute; top: 0; bottom: 0; border-radius: 3px; }
 .bt-tfrow .v { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
 .bt-note { color: var(--tx2); font-size: 11px; line-height: 1.6; margin-top: 6px; }
+.trend-level-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px; margin: 8px 0; }
+.trend-level-grid .deriv-card { height: auto; min-height: 48px; }
+.trend-forecast-toggle { display: inline-flex; align-items: center; gap: 6px; margin: 4px 0; color: var(--tx2); }
+.trend-plan-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 12px 0 6px; }
+.trend-plan-head > b { color: var(--tx-strong); }
+.trend-plan-head > span { font-size: 11px; }
+.trend-plan-controls { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+.trend-plan-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--tx2); font-size: 11px; }
+.trend-plan-controls select { min-height: 28px; color: var(--tx); background: var(--bg2); border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; }
+.trend-plan-summary { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; padding: 8px 10px; background: var(--bg3); border-left: 3px solid var(--accent); font-size: 12px; }
+.trend-plan-summary span { color: var(--tx2); }
 
 /* ------------------------------------------------ 研判报告 */
 .modal-box.wide { width: min(1080px, 100%); }

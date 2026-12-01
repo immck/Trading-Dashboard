@@ -71,6 +71,15 @@ def bars_out(bars: dict, limit: int) -> dict:
     }
 
 
+def aligned_volume(base: dict, other: dict | None, limit: int) -> list:
+    """按主图时间轴对齐另一市场成交量，避免现货/合约时间戳略有差异。"""
+    if not other:
+        return []
+    lookup = {int(t): v for t, v in zip(other.get("ts", []), other.get("volume", []))}
+    times = base["ts"][-limit:]
+    return [_round(lookup.get(int(t))) for t in times]
+
+
 # ---------------------------------------------------------------- 路由
 def api_symbols(q):
     market = (q.get("market", ["crypto"])[0] or "crypto").lower()
@@ -183,6 +192,19 @@ def api_chart(q):
     history = q.get("history", ["0"])[0] == "1"
     want = min(max(limit, int(q.get("want", [str(C.BARS)])[0])), feed.PAGE_CAP) if history else C.BARS
     bars = feed.klines(sym, tf, want=want)
+    spot_bars = futures_bars = None
+    if feed.market_of(sym) == "crypto":
+        try:
+            if C.SOURCE == "futures":
+                futures_bars = bars
+                spot_bars = feed.klines(sym, tf, want=want, source="spot")
+            else:
+                spot_bars = bars
+                futures_bars = feed.klines(sym, tf, want=want, source="futures")
+        except Exception:
+            # 任一市场暂时不可用时保留主数据，前端自动降级
+            spot_bars = spot_bars or (bars if C.SOURCE == "spot" else None)
+            futures_bars = futures_bars or (bars if C.SOURCE == "futures" else None)
     ind = I.compute_all(bars)
     pat = P.detect(bars)
     n = len(bars["close"])
@@ -197,6 +219,8 @@ def api_chart(q):
         "count": n,
         "stale": bool(bars.get("stale")),
         "bars": bars_out(bars, limit),
+        "volume_spot": aligned_volume(bars, spot_bars, limit),
+        "volume_futures": aligned_volume(bars, futures_bars, limit),
         "ma": {k: cut(v) for k, v in ind["ma"].items()},
         "ema": {k: cut(v) for k, v in ind["ema"].items()},
         "boll": {k: cut(v) for k, v in ind["boll"].items()},

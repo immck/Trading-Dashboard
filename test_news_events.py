@@ -8,6 +8,47 @@ from core import calendar_feed, news
 
 
 class NewsCalendarTests(unittest.TestCase):
+    def test_eqn_public_api_normalization(self):
+        payload = {"items": [
+            {"no": 17396, "time": "2026-11-25T13:10:06.338Z", "channels": ["tradfi"],
+             "zh": "美国提议提高关税", "en": "US tariff proposal", "source": "PhoenixNews",
+             "url": "https://eqn.news/tradfi/17396", "source_url": "https://t.me/example/1",
+             "ai": {"overview": {"zh": "Do not import AI commentary"}}},
+            {"no": 2, "time": "2026-11-25T13:10:00Z", "zh": "", "en": "Bitcoin rally", "channels": ["main"]},
+            {"no": 4, "time": "2026-11-25T13:09:00Z", "zh": "GOOG 盘前下跌", "source": "US Stock Big Move", "channels": ["monitor"]},
+            {"no": 3, "time": "invalid", "zh": "bad timestamp"}, None,
+        ]}
+        with patch.object(news, "_get", return_value=json.dumps(payload).encode()) as get:
+            rows = news._eqn()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["id"], "eqn-17396")
+        self.assertEqual(rows[0]["ts"], 1795612206338)
+        self.assertEqual(rows[0]["tag"], "macro")
+        self.assertEqual(rows[1]["tag"], "crypto")
+        self.assertEqual(rows[2]["tag"], "stock")
+        self.assertEqual(rows[0]["body"], "")
+        self.assertEqual(rows[0]["original_source"], "PhoenixNews")
+        self.assertIn("api.eqn.news/public/v1/news?limit=50", get.call_args.args[0])
+
+    def test_eqn_rejects_error_payload(self):
+        with patch.object(news, "_get", return_value=b'{"error":"unavailable"}'):
+            with self.assertRaises(ValueError):
+                news._eqn()
+
+    def test_eqn_updates_merge_without_waiting_for_aggregate_cache(self):
+        old = {"id": "eqn-1", "ts": 1, "title": "old", "source": "EQN", "tag": "crypto"}
+        fresh = {**old, "ts": 2, "title": "new"}
+        other = {**old, "id": "other-1", "title": "another"}
+        with patch.object(news, "_eqn_items", [fresh]), patch.object(news, "_eqn_error", []):
+            rows = news._with_eqn([old, other])
+            self.assertEqual([row["title"] for row in rows], ["new", "another"])
+        with patch.object(news, "_eqn_running", True), patch.object(news.threading, "Thread") as thread:
+            news._start_eqn_refresh()
+            thread.assert_not_called()
+        with patch.object(news, "_eqn_running", False), patch.object(news, "_eqn_next", float("inf")), patch.object(news.threading, "Thread") as thread:
+            news._start_eqn_refresh()
+            thread.assert_not_called()
+
     def test_fed_calendar_uses_end_date_and_handles_cross_month(self):
         html = '''<a id="1">2025 FOMC Meetings</a>
         <div class="fomc-meeting--shaded fomc-meeting__month col-xs-5"><strong>March</strong></div>

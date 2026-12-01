@@ -13,6 +13,7 @@ import re
 import time
 import threading
 import urllib.parse
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -25,6 +26,12 @@ _translation_cache: dict[str, str] = {}
 _translation_lock = threading.Lock()
 _translation_running = False
 _DISK_CACHE = os.path.join(C.DATA_DIR, "news_cache.json")
+EQN_TTL = 15
+_eqn_items: list[dict] = []
+_eqn_error: list[dict] = []
+_eqn_next = 0.0
+_eqn_running = False
+_eqn_lock = threading.Lock()
 
 
 def _restore_cache():
@@ -264,6 +271,81 @@ def _blockbeats(limit: int = 20) -> list[dict]:
     return _rss(url, "律动BlockBeats", "crypto", limit, {"language": "cn"})
 
 
+def _eqn(limit: int = 50) -> list[dict]:
+    """Public REST feed; use reported UTC time, never the AI-generated overview."""
+    url = "https://api.eqn.news/public/v1/news?" + urllib.parse.urlencode({"limit": limit})
+    data = json.loads(_get(url, {"Accept": "application/json"}, timeout=6))
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise ValueError("EQN returned an invalid news list")
+    out = []
+    for item in data["items"][:limit]:
+        if not isinstance(item, dict):
+            continue
+        text = _clean(item.get("zh") or item.get("en") or "")
+        try:
+            dt = datetime.fromisoformat(item["time"].replace("Z", "+00:00"))
+            if dt.tzinfo is None or not item.get("no") or not text:
+                continue
+            ts = int(dt.timestamp() * 1000)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            continue
+        tag = "stock" if "stock" in str(item.get("source") or "").lower() else _classify(text)
+        if tag == "other":
+            tag = "macro" if "tradfi" in (item.get("channels") or []) else "crypto"
+        out.append({"id": f"eqn-{item['no']}", "ts": ts,
+                    "source": "EQN 方程式新闻", "tag": tag,
+                    "title": text, "body": "", "url": item.get("url") or f"https://eqn.news/{item['no']}",
+                    "source_url": item.get("source_url") or "", "original_source": item.get("source") or "",
+                    "important": False})
+    return out
+
+
+def _start_eqn_refresh() -> None:
+    """Refresh separately so slow aggregate sources and their TTL cannot delay EQN."""
+    global _eqn_running
+    with _eqn_lock:
+        if _eqn_running or time.monotonic() < _eqn_next:
+            return
+        _eqn_running = True
+
+    def run():
+        global _eqn_items, _eqn_error, _eqn_next, _eqn_running
+        delay = EQN_TTL
+        try:
+            rows = _eqn()
+            with _eqn_lock:
+                _eqn_items = rows
+                _eqn_error = []
+        except Exception as exc:  # noqa: BLE001
+            if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+                try:
+                    delay = max(60, min(3600, int(exc.headers.get("Retry-After", "60"))))
+                except (ValueError, TypeError):
+                    delay = 60
+            with _eqn_lock:
+                _eqn_error = [{"source": "eqn", "error": str(exc)[:120]}]
+        finally:
+            with _eqn_lock:
+                _eqn_next = time.monotonic() + delay
+                _eqn_running = False
+
+    threading.Thread(target=run, name="news-eqn", daemon=True).start()
+
+
+def _with_eqn(items: list[dict]) -> list[dict]:
+    with _eqn_lock:
+        rows = list(_eqn_items)
+    by_id = {row["id"]: row for row in items}
+    by_id.update({row["id"]: row for row in rows})
+    seen, result = set(), []
+    for row in sorted(by_id.values(), key=lambda row: -row["ts"]):
+        key = row["title"][:48]
+        if key not in seen:
+            seen.add(key)
+            result.append(row)
+    return result
+
+
 def _parse_rss_time(s: str) -> int:
     try:
         dt = email.utils.parsedate_to_datetime(s)
@@ -361,6 +443,7 @@ def _archive_news(items: list[dict]) -> None:
 
 
 def _store(items: list[dict], errs: list[dict]) -> list[dict]:
+    items = _with_eqn(items)
     seen, uniq = set(), []
     for it in sorted(items, key=lambda x: -x["ts"]):
         key = it["title"][:48]
@@ -405,7 +488,9 @@ def _start_refresh() -> bool:
 
 
 def _payload(items: list[dict], errs: list[dict], tag: str, limit: int) -> dict:
-    items = _translate_items(items)
+    items = _translate_items(_with_eqn(items))
+    with _eqn_lock:
+        errs = list(errs) + list(_eqn_error)
     if tag and tag != "all":
         filtered = [it for it in items if it["tag"] == tag]
     else:
@@ -429,6 +514,7 @@ def fetch(tag: str = "all", limit: int = 60) -> dict:
 
     首次请求（完全没有缓存）最多等 FIRST_WAIT 秒拿首批结果，慢源交给后台线程补齐。
     """
+    _start_eqn_refresh()
     now = time.time()
     hit = _cache.get("__all__")
     errs = _cache.get("__errors__", (0, []))[1]

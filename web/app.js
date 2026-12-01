@@ -14,13 +14,14 @@ const state = {
     hma: false, vwma: false, chandelier: false, pivot: false,
   },
   snap: null, mtf: null, chartData: null, liq: null, priceLines: [], wallLines: [],
-  mainChart: null, subChart: null, candleSeries: null, volSeries: null,
+  trendLines: [], trendForecastOn: false, trendStrategy: "turtle",
+  mainChart: null, subChart: null, candleSeries: null, volSeries: null, spotVolSeries: null,
   overlaySeries: [], subSeries: [], syncing: false, loading: 0,
   nextFunding: 0, timers: [], analysisHidden: true, gaugesHidden: true, chartToolsHidden: true,
   trendHidden: true, derivHidden: true, chartMaximized: false, chartLiq: false,
-  chartTools: { walls: false, reg50: false, reg100: false, reg200: false, divergence: false, twoB: false },
+  chartTools: { walls: false, reg50: false, reg100: false, reg200: false, divergence: false, twoB: false, mxwll: false, smc: false },
   newsItems: [], newsMarkers: false, selectedNews: null,
-  events: [], eventTypes: {}, eventsOn: false, eventMapMode: false,
+  events: [], eventTypes: {}, eventsOn: false, eventMapMode: false, volumeMode: "futures",
 };
 
 /* ---------------------------------------------------------------- 工具 */
@@ -301,6 +302,7 @@ function renderEvents() {
 
   const ts = chart.timeScale();
   const out = [];
+  if (state.chartTools.smc) out.push(...renderSMCZones(d, w, h));
   if (state.eventMapMode && mapSettings.future && d.bars.time.length) {
     const boundary = ts.logicalToCoordinate(d.bars.time.length);
     if (boundary !== null && boundary < w - 65) out.push(`<div class="map-future-region" style="left:${Math.max(0,boundary)}px;width:${Math.max(0,w - 65 - boundary)}px"><span>未来时间轴<br>尚无行情 · 不绘制预测 K 线</span></div>`);
@@ -309,6 +311,28 @@ function renderEvents() {
   if (!state.eventMapMode && state.newsMarkers && (state.newsItems || []).length) out.push(...renderNewsLabels(d, ts, w, h));
   if (state.eventMapMode && !enabledEventCategories.size) out.push('<div class="map-empty">未选择事件分类</div>');
   box.innerHTML = out.join("");
+}
+
+function renderSMCZones(d, w, h) {
+  if (!state.candleSeries || !d.bars || !d.bars.time.length) return [];
+  const high = d.bars.high, low = d.bars.low, close = d.bars.close;
+  const hs = swingPoints(high, true, 3).slice(-4), ls = swingPoints(low, false, 3).slice(-4);
+  const out = [], right = Math.max(0, w - 66);
+  const zone = (price, color, label, i, height) => {
+    const y1 = state.candleSeries.priceToCoordinate(price + height), y2 = state.candleSeries.priceToCoordinate(price - height);
+    if (y1 === null || y2 === null || !Number.isFinite(y1) || !Number.isFinite(y2)) return;
+    const top = Math.min(y1, y2), bottom = Math.max(y1, y2);
+    if (bottom < 0 || top > h) return;
+    const left = Math.max(0, Math.min(right - 20, (state.mainChart.timeScale().logicalToCoordinate(i) || 0)));
+    out.push(`<div class="smc-zone" style="left:${left}px;right:${Math.max(0,w-right)}px;top:${Math.max(0,top)}px;height:${Math.max(4,bottom-top)}px;background:${color}"><span>${label}</span></div>`);
+  };
+  for (const p of hs) zone(p.v, "rgba(255,73,118,.16)", "阻力 / OB空", p.i, p.v * .004);
+  for (const p of ls) zone(p.v, "rgba(0,185,86,.16)", "支撑 / OB多", p.i, p.v * .004);
+  if (close.length) {
+    const hi = Math.max(...high.slice(-50)), lo = Math.min(...low.slice(-50)), eq = (hi + lo) / 2;
+    zone(eq, "rgba(255,149,0,.10)", close.at(-1) >= eq ? "Premium" : "Discount", Math.max(0, close.length - 50), (hi - lo) * .008);
+  }
+  return out;
 }
 
 function eventCategory(ev) {
@@ -506,9 +530,17 @@ function renderChart() {
   const upFill = cssVar("--up", "#00b956") + "30";
   const downFill = cssVar("--down", "#ff4976") + "30";
   state.volSeries.setData(t.map((time, i) => ({
-    time, value: d.bars.volume[i],
+    time, value: (state.volumeMode === "spot" ? (d.volume_spot?.[i] ?? d.bars.volume[i]) : d.volume_futures?.[i] ?? d.bars.volume[i]),
     color: d.bars.close[i] >= d.bars.open[i] ? upFill : downFill,
   })));
+  if (!state.spotVolSeries) state.spotVolSeries = state.mainChart.addHistogramSeries({
+    priceScaleId: "vol", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false,
+  });
+  const spot = d.volume_spot || [];
+  const fut = d.volume_futures || d.bars.volume;
+  state.spotVolSeries.setData(state.volumeMode === "both" ? t.map((time, i) => ({
+    time, value: spot[i] ?? 0, color: d.bars.close[i] >= d.bars.open[i] ? "#f0b90b88" : "#ff950088",
+  })) : []);
 
   clearOverlays();
   const ov = state.overlays;
@@ -591,6 +623,11 @@ function renderChart() {
   }
   if (state.chartTools.divergence) markers.push(...findDivergences(d).map(x => ({ time: t[x.i], position: x.dir > 0 ? "belowBar" : "aboveBar", color: x.dir > 0 ? C.up : C.down, shape: x.dir > 0 ? "arrowUp" : "arrowDown", text: `RSI背离 ${x.dir > 0 ? "底" : "顶"}` })));
   if (state.chartTools.twoB) markers.push(...findTwoB(d.bars).map(x => ({ time: t[x.i], position: x.dir > 0 ? "belowBar" : "aboveBar", color: x.dir > 0 ? C.up : C.down, shape: x.dir > 0 ? "arrowUp" : "arrowDown", text: `2B${x.dir > 0 ? "多" : "空"}` })));
+  if (state.chartTools.mxwll) markers.push(...findMxwllSignals(d.bars).map(x => ({ time: t[x.i], position: x.dir > 0 ? "belowBar" : "aboveBar", color: x.dir > 0 ? C.up : x.dir < 0 ? C.down : C.orange, shape: x.dir > 0 ? "arrowUp" : x.dir < 0 ? "arrowDown" : "circle", text: x.label })));
+  if (state.chartTools.smc) markers.push(...findSMCSignals(d.bars).map(x => ({ time: t[x.i], position: x.dir > 0 ? "belowBar" : "aboveBar", color: x.dir > 0 ? C.up : x.dir < 0 ? C.down : C.orange, shape: x.dir > 0 ? "arrowUp" : x.dir < 0 ? "arrowDown" : "circle", text: x.label })));
+  if (state.trendForecastOn && state.trendStrategy === "wyckoff") {
+    markers.push(...buildWyckoffMarkers(d.bars));
+  }
   // 快讯不再用圆点标记，改为 evOverlay 里的「时间 + 短标题」标签（见 renderNewsLabels）
 
   markers.sort((a, b) => a.time - b.time);
@@ -616,6 +653,7 @@ function renderChart() {
   renderSR();
   setPriceLines(state.liq);
   setWallLines(state.snap);
+  setTrendLines();
   applyPivots();
   scheduleEvents();
 }
@@ -626,11 +664,12 @@ const CHART_TOOLS = [
   ["reg100", "回归100", "100根K线线性回归 ±1标准差", true], ["reg200", "回归200", "200根K线线性回归 ±1标准差", true],
   ["ema", "EMA带", "切换 EMA 均线", true], ["kc", "双KC", "切换肯特纳通道", true],
   ["div", "背离", "RSI 与价格的局部高低点背离", true], ["patterns", "形态", "切换K线形态标记", true],
-  ["twoB", "2B", "20根区间假突破并在3根内收回", true],
+  ["twoB", "2B", "20根区间假突破并在3根内收回", true], ["mxwll", "Mxwll", "结构、BOS/CHoCH 与 FVG 轻量标记", true],
+  ["smc", "SMC", "Smart Money Concepts：结构、订单块、EQH/EQL 与 Premium/Discount", true],
 ];
 
 function renderChartTools() {
-  $("chartTools").innerHTML = CHART_TOOLS.map(([key, label, tip, enabled]) => {
+  const tools = CHART_TOOLS.map(([key, label, tip, enabled]) => {
     const active = key === "liq" || key === "estimated" ? state.chartLiq
       : key === "walls" ? state.chartTools.walls
       : key === "ema" ? state.overlays.ema : key === "kc" ? state.overlays.keltner
@@ -638,6 +677,7 @@ function renderChartTools() {
           : key === "div" ? state.chartTools.divergence : state.chartTools[key] || false;
     return `<button class="chart-tool ${active ? "active" : ""}" data-chart-tool="${key}" title="${tip}" ${enabled ? "" : "disabled"}>${label}</button>`;
   }).join("");
+  $("chartTools").innerHTML = tools + `<span class="volume-mode" title="选择K线成交量口径"><b>量能</b>${[["futures","合约"],["spot","现货"],["both","现货+合约"]].map(([k,l]) => `<button class="chart-tool ${state.volumeMode===k?"active":""}" data-volume-mode="${k}">${l}</button>`).join("")}</span>`;
 }
 
 function regressionChannel(values, period) {
@@ -692,6 +732,56 @@ function findTwoB(bars) {
     }
   }
   return found;
+}
+
+function findMxwllSignals(bars) {
+  const n = bars.close.length, found = [];
+  if (n < 14) return found;
+  const highs = swingPoints(bars.high, true, 3), lows = swingPoints(bars.low, false, 3);
+  for (const points of [highs, lows]) {
+    for (let k = 1; k < points.length; k++) {
+      const a = points[k - 1], b = points[k];
+      const label = points === highs ? (b.v > a.v ? "HH" : "LH") : (b.v > a.v ? "HL" : "LL");
+      found.push({ i: b.i, dir: points === highs ? -1 : 1, label });
+    }
+  }
+  let lastHigh = null, lastLow = null, bias = 0;
+  for (let i = 0; i < n; i++) {
+    const h = highs.find(x => x.i === i), l = lows.find(x => x.i === i);
+    if (h) lastHigh = h;
+    if (l) lastLow = l;
+    const close = num(bars.close[i]);
+    if (lastHigh && close > lastHigh.v) { found.push({ i, dir: 1, label: bias < 0 ? "CHoCH多" : "BOS多" }); bias = 1; lastHigh = null; }
+    else if (lastLow && close < lastLow.v) { found.push({ i, dir: -1, label: bias > 0 ? "CHoCH空" : "BOS空" }); bias = -1; lastLow = null; }
+    if (i >= 2 && num(bars.low[i]) > num(bars.high[i - 2])) found.push({ i, dir: 1, label: "FVG多" });
+    if (i >= 2 && num(bars.high[i]) < num(bars.low[i - 2])) found.push({ i, dir: -1, label: "FVG空" });
+  }
+  return found.sort((a, b) => a.i - b.i).slice(-40);
+}
+
+function findSMCSignals(bars) {
+  const n = bars.close.length, found = [];
+  if (n < 14) return found;
+  const highs = swingPoints(bars.high, true, 3), lows = swingPoints(bars.low, false, 3);
+  for (let k = 1; k < highs.length; k++) {
+    const a = highs[k - 1], b = highs[k], tol = Math.max(a.v, b.v) * 0.0015;
+    if (Math.abs(b.v - a.v) <= tol) found.push({ i: b.i, dir: -1, label: "EQH" });
+  }
+  for (let k = 1; k < lows.length; k++) {
+    const a = lows[k - 1], b = lows[k], tol = Math.max(a.v, b.v) * 0.0015;
+    if (Math.abs(b.v - a.v) <= tol) found.push({ i: b.i, dir: 1, label: "EQL" });
+  }
+  for (const p of highs) {
+    const next = bars.close.slice(p.i + 1).findIndex(v => num(v) > p.v);
+    if (next >= 0) { const i = p.i + 1 + next; found.push({ i, dir: 1, label: "BOS多" }); if (i > 0) found.push({ i: i - 1, dir: 1, label: "OB多" }); }
+  }
+  for (const p of lows) {
+    const next = bars.close.slice(p.i + 1).findIndex(v => num(v) < p.v);
+    if (next >= 0) { const i = p.i + 1 + next; found.push({ i, dir: -1, label: "BOS空" }); if (i > 0) found.push({ i: i - 1, dir: -1, label: "OB空" }); }
+  }
+  const hi = Math.max(...bars.high.slice(-50)), lo = Math.min(...bars.low.slice(-50)), eq = (hi + lo) / 2;
+  if (Number.isFinite(eq)) found.push({ i: n - 1, dir: bars.close[n - 1] >= eq ? -1 : 1, label: bars.close[n - 1] >= eq ? "Premium" : "Discount" });
+  return found.sort((a, b) => a.i - b.i).slice(-45);
 }
 
 function applyPivots() {
@@ -836,6 +926,13 @@ function renderSub() {
     hist(d.dpo, "#00b95688");
     parts.push(`DPO ${fmt(last(d.dpo), 3)}`);
   }
+  if (k === "volume_ratio") {
+    const spot = d.volume_spot || [], fut = d.volume_futures || d.bars.volume || [];
+    const ratio = t.map((_, i) => { const s = num(spot[i]), f = num(fut[i]); return s !== null && f > 0 ? s / f : null; });
+    add("#f0b90b", ratio, { lineWidth: 1.6 });
+    add("#8b949e66", t.map(() => 1), { lineStyle: 2 });
+    parts.push(`现货/合约 ${fmt(last(ratio), 2)}x`);
+  }
   $("subLegend").textContent = parts.join("   ");
 }
 
@@ -966,6 +1063,247 @@ function openTool(title, html) {
   $("toolTitle").textContent = title;
   $("toolBody").innerHTML = html;
   showFloating($("toolModal"));
+}
+
+function calcTrendForecast() {
+  const bars = state.chartData && state.chartData.bars;
+  if (!bars || !bars.close || bars.close.length < 60) return null;
+  const { high, low, close, time } = bars;
+  const n = close.length, price = num(close[n - 1]);
+  if (price === null) return null;
+  const highest = (end, count) => Math.max(...high.slice(Math.max(0, end - count), end).filter(Number.isFinite));
+  const lowest = (end, count) => Math.min(...low.slice(Math.max(0, end - count), end).filter(Number.isFinite));
+  const tr = [];
+  for (let i = 1; i < n; i++) tr.push(Math.max(high[i] - low[i], Math.abs(high[i] - close[i - 1]), Math.abs(low[i] - close[i - 1])));
+  const atr = tr.slice(-20).reduce((a, b) => a + b, 0) / Math.min(20, tr.length);
+  const ma = (count, end = n) => close.slice(Math.max(0, end - count), end).reduce((a, b) => a + b, 0) / Math.min(count, end);
+  // Entry channels exclude the current bar; exit channels include it.
+  const hi20 = highest(n - 1, 20), lo20 = lowest(n - 1, 20);
+  const hi55 = highest(n - 1, 55), lo55 = lowest(n - 1, 55);
+  const exitLong = lowest(n, 10), exitShort = highest(n, 10);
+  const exitLong20 = lowest(n, 20), exitShort20 = highest(n, 20);
+  const ma20 = ma(20), ma55 = ma(55), prevMa20 = ma(20, n - 6);
+  const trend = ma20 > ma55 && ma20 > prevMa20 ? 1 : ma20 < ma55 && ma20 < prevMa20 ? -1 : 0;
+  const breakout = price > hi55 ? 2 : price < lo55 ? -2 : price > hi20 ? 1 : price < lo20 ? -1 : 0;
+  const side = Math.sign(breakout);
+  const breakoutPeriod = Math.abs(breakout) === 2 ? 55 : 20;
+  const dir = side || trend;
+  const active = Boolean(side);
+  const trigger = Math.abs(breakout) === 2 ? (side > 0 ? hi55 : lo55) : side === 1 ? hi20 : side === -1 ? lo20 : dir > 0 ? hi20 : dir < 0 ? lo20 : null;
+  const stop = dir > 0 ? price - 2 * atr : dir < 0 ? price + 2 * atr : null;
+  const patterns = (state.chartData.markers || [])
+    .filter(m => m.i >= n - 30 && m.i < n)
+    .slice(-4).map(m => m.label);
+  const tf = state.tf;
+  let status = active ? `当前收盘价越过${breakoutPeriod}根通道` : trend > 0 ? "趋势偏多，等待上破" : trend < 0 ? "趋势偏空，等待下破" : "趋势不明，观望";
+  const reason = `${trend > 0 ? "MA20 在 MA55 上方且抬升" : trend < 0 ? "MA20 在 MA55 下方且走低" : "均线趋势过滤未形成"}${patterns.length ? `；近期形态：${patterns.join("、")}` : "；近期无明显价格形态"}`;
+  return { price, atr, n: atr, hi20, lo20, hi55, lo55, exitLong, exitShort, exitLong20, exitShort20, ma20, ma55, trend, dir, side, active, breakoutPeriod, trigger, stop, status, reason, patterns, tf, time: time[n - 1] };
+}
+
+function setTrendLines() {
+  if (!state.candleSeries) return;
+  for (const line of state.trendLines) { try { state.candleSeries.removePriceLine(line); } catch (e) { /* ignore */ } }
+  state.trendLines = [];
+  if (!state.trendForecastOn) return;
+  const f = calcTrendForecast();
+  if (!f) return;
+  const wyckoff = state.trendStrategy === "wyckoff" ? calcWyckoffSetup(f) : null;
+  const side = state.trendPlanSide || ((wyckoff && wyckoff.side) || (f.trend < 0 ? -1 : 1));
+  const plan = wyckoff ? buildWyckoffPlan(f, wyckoff, side, state.trendRiskPct || 1) : buildTrendPlan(f, side, state.trendRiskPct || 1);
+  const label = side > 0 ? "多" : "空";
+  const entryTitle = plan.aligned ? `${label}入场关注` : `${label}候选位·观望`;
+  const levels = [
+    [plan.entry, plan.aligned ? C.accent : C.dim, entryTitle, 2, 0],
+    [plan.stop, C.down, `${label}止损`, 2, 0],
+  ];
+  if (wyckoff) levels.push([plan.target1, C.up, `${label}目标1`, 1, 2], [plan.target2, C.up, `${label}目标2`, 1, 2]);
+  else levels.push([plan.addPrice, C.orange, `${label}下一单位加仓`, 1, 2], [plan.exitChannel, C.up, `${label}反向退出通道`, 1, 1]);
+  if (wyckoff) {
+    levels.push([wyckoff.rangeHigh, C.orange, "威科夫区间上沿", 1, 1]);
+    levels.push([wyckoff.rangeLow, C.teal || "#38c6b0", "威科夫区间下沿", 1, 1]);
+  }
+  for (const [price, color, title, lineWidth, lineStyle] of levels) {
+    if (!Number.isFinite(price) || price <= 0) continue;
+    state.trendLines.push(state.candleSeries.createPriceLine({ price, color, lineWidth, lineStyle, axisLabelVisible: true, title }));
+  }
+}
+
+// 以“前置区间 + 量价行为”做可视化候选识别；这是辅助标记，不代表确定的主力意图。
+function buildWyckoffMarkers(bars) {
+  if (!bars || !bars.close || !bars.high || !bars.low || !bars.volume || bars.close.length < 45) return [];
+  const out = [], phases = [], n = bars.close.length;
+  for (let i = 40; i < n; i++) {
+    const from = i - 40, hi = Math.max(...bars.high.slice(from, i).filter(Number.isFinite));
+    const lo = Math.min(...bars.low.slice(from, i).filter(Number.isFinite));
+    const vFrom = Math.max(0, i - 20);
+    const avgVol = bars.volume.slice(vFrom, i).reduce((s, v) => s + (num(v) || 0), 0) / Math.max(1, i - vFrom);
+    const avgSpread = bars.high.slice(vFrom, i).reduce((s, h, j) => s + Math.max(0, h - bars.low[vFrom + j]), 0) / Math.max(1, i - vFrom);
+    const high = bars.high[i], low = bars.low[i], close = bars.close[i], spread = high - low;
+    const vr = avgVol > 0 ? (num(bars.volume[i]) || 0) / avgVol : 0;
+    const spring = low < lo && close > lo;
+    const upthrust = high > hi && close < hi;
+    const sos = close > hi && spread > avgSpread && vr >= 1.2;
+    const sow = close < lo && spread > avgSpread && vr >= 1.2;
+    if (spring) out.push({ time: bars.time[i], position: "belowBar", color: C.up, shape: "arrowUp", text: "Spring 弹簧" });
+    if (upthrust) out.push({ time: bars.time[i], position: "aboveBar", color: C.down, shape: "arrowDown", text: "Upthrust 假突破" });
+    if (sos) out.push({ time: bars.time[i], position: "belowBar", color: C.up, shape: "arrowUp", text: "SOS 向上确认" });
+    if (sow) out.push({ time: bars.time[i], position: "aboveBar", color: C.down, shape: "arrowDown", text: "SOW 向下确认" });
+    const pos = hi > lo ? (close - lo) / (hi - lo) : 0.5;
+    const phase = pos < 0.38 && vr < 1.15 ? "吸筹区" : pos > 0.62 && vr < 1.15 ? "派发区" : "震荡区";
+    const previous = phases[phases.length - 1];
+    if (previous && previous.phase === phase) previous.end = i;
+    else phases.push({ phase, start: i, end: i });
+  }
+  // 阶段按连续区间聚合，只在区间中点放置一个标签，避免每根K线堆标记。
+  for (const [phaseIndex, z] of phases.entries()) {
+    const mid = Math.floor((z.start + z.end) / 2);
+    const count = z.end - z.start + 1;
+    const color = z.phase === "吸筹区" ? "#38c6b0" : z.phase === "派发区" ? C.orange : C.purple;
+    const phaseName = `Phase ${String.fromCharCode(65 + Math.min(phaseIndex, 25))}`;
+    const startDate = new Date(Number(bars.time[z.start]) * 1000).toISOString().slice(5, 10);
+    const endDate = new Date(Number(bars.time[z.end]) * 1000).toISOString().slice(5, 10);
+    out.push({ time: bars.time[mid], position: z.phase === "派发区" ? "aboveBar" : "belowBar", color, shape: "circle", text: `${phaseName} · ${z.phase} ${startDate}~${endDate}（${count}根）` });
+  }
+  return out;
+}
+
+function buildTrendPlan(f, direction, riskPct = 1, system = state.turtleSystem || 1) {
+  const side = direction >= 0 ? 1 : -1;
+  const entryPeriod = system === 2 ? 55 : 20;
+  const exitPeriod = system === 2 ? 20 : 10;
+  const entry = side > 0 ? (entryPeriod === 55 ? f.hi55 : f.hi20) : (entryPeriod === 55 ? f.lo55 : f.lo20);
+  const riskPerUnit = 2 * f.n;
+  const stop = entry - side * riskPerUnit;
+  const target1 = null, target2 = null;
+  const addPrice = entry + side * 0.5 * f.n;
+  const exitChannel = side > 0 ? (exitPeriod === 10 ? f.exitLong : f.exitLong20) : (exitPeriod === 10 ? f.exitShort : f.exitShort20);
+  const sizePct = f.price > 0 && riskPerUnit > 0 ? riskPct * f.price / riskPerUnit : 0;
+  const gapPct = f.price > 0 ? Math.abs(entry - f.price) / f.price * 100 : Infinity;
+  const aligned = true;
+  const breakoutReady = side > 0 ? f.price >= entry : f.price <= entry;
+  const tooExtended = gapPct > 1.5;
+  const valid = Number.isFinite(entry) && entry > 0 && Number.isFinite(stop) && stop > 0 && Number.isFinite(riskPerUnit) && riskPerUnit > 0;
+  let verdict = "等待通道突破";
+  let reason = `等待${side > 0 ? "收盘站上" : "收盘跌破"} ${fmt(entry)}；不要在通道内提前追单。`;
+  if (!valid) {
+    verdict = "数据不足，观望";
+    reason = "当前数据无法构造有效的入场与止损距离。";
+  } else if (tooExtended) {
+    verdict = "价格偏离，等待回测";
+    reason = `现价距触发位 ${gapPct.toFixed(2)}%，超过 1.5% 追价阈值；等待回踩或放弃本次信号。`;
+  } else if (breakoutReady && f.active && f.side === side && f.breakoutPeriod === entryPeriod) {
+    verdict = "通道突破候选，等待收盘确认";
+    reason = "最新行情可能仍属于未收盘K线；确认周期收盘仍在触发位外再评估。";
+  }
+  return { side, entry, stop, riskPerUnit, target1, target2, addPrice, exitChannel, entryPeriod, exitPeriod, units: 4, riskPct, sizePct, gapPct, aligned, breakoutReady, tooExtended, valid, verdict, reason };
+}
+
+function calcWyckoffSetup(f) {
+  const bars = state.chartData && state.chartData.bars;
+  if (!bars || !bars.volume || bars.close.length < 60) return null;
+  const n = bars.close.length, end = n - 1, start = Math.max(0, end - 40);
+  const rangeHigh = Math.max(...bars.high.slice(start, end).filter(Number.isFinite));
+  const rangeLow = Math.min(...bars.low.slice(start, end).filter(Number.isFinite));
+  if (!Number.isFinite(rangeHigh) || !Number.isFinite(rangeLow) || rangeHigh <= rangeLow) return null;
+  const avgVolume = bars.volume.slice(Math.max(0, end - 20), end).reduce((a, b) => a + (num(b) || 0), 0) / Math.min(20, end);
+  const avgSpread = bars.high.slice(Math.max(0, end - 20), end).reduce((a, h, i) => a + Math.max(0, h - bars.low[Math.max(0, end - 20) + i]), 0) / Math.min(20, end);
+  const volume = num(bars.volume[end]) || 0;
+  const volumeRatio = avgVolume > 0 ? volume / avgVolume : 0;
+  const spread = bars.high[end] - bars.low[end];
+  const low = bars.low[end], high = bars.high[end], close = bars.close[end];
+  const springCandidate = low < rangeLow && close > rangeLow && close >= low + spread * 0.6;
+  const upthrustCandidate = high > rangeHigh && close < rangeHigh && close <= high - spread * 0.6;
+  const sos = close > rangeHigh && spread > avgSpread && volumeRatio >= 1.2;
+  const sow = close < rangeLow && spread > avgSpread && volumeRatio >= 1.2;
+  let springTest = false, upthrustTest = false;
+  for (let i = Math.max(40, end - 5); i < end; i++) {
+    const priorStart = Math.max(0, i - 40);
+    const priorHigh = Math.max(...bars.high.slice(priorStart, i).filter(Number.isFinite));
+    const priorLow = Math.min(...bars.low.slice(priorStart, i).filter(Number.isFinite));
+    const volBase = bars.volume.slice(Math.max(0, i - 20), i).reduce((a, b) => a + (num(b) || 0), 0) / Math.max(1, Math.min(20, i));
+    const candidateSpring = bars.low[i] < priorLow && bars.close[i] > priorLow;
+    const candidateUpthrust = bars.high[i] > priorHigh && bars.close[i] < priorHigh;
+    const quietTest = volume <= volBase * 0.8 && spread <= avgSpread;
+    if (quietTest && candidateSpring && low >= bars.low[i] && close > bars.close[i]) springTest = true;
+    if (quietTest && candidateUpthrust && high <= bars.high[i] && close < bars.close[i]) upthrustTest = true;
+  }
+  const spring = springTest && sos;
+  const upthrust = upthrustTest && sow;
+  const side = spring ? 1 : upthrust ? -1 : 0;
+  const event = spring ? "Spring测试后SOS确认" : upthrust ? "Upthrust测试后SOW确认" : springCandidate ? "Spring候选，等待低量测试及SOS" : upthrustCandidate ? "Upthrust候选，等待低量测试及SOW" : sos ? "SOS突破，背景序列未确认" : sow ? "SOW破位，背景序列未确认" : "区间等待确认";
+  return { rangeHigh, rangeLow, avgVolume, volumeRatio, spread, spring, upthrust, springCandidate, upthrustCandidate, springTest, upthrustTest, sos, sow, side, event,
+    signalHigh: high, signalLow: low, price: f.price };
+}
+
+function buildWyckoffPlan(f, w, direction, riskPct = 1) {
+  const side = direction >= 0 ? 1 : -1;
+  if (!w) return { side, entry: null, stop: null, riskPerUnit: 0, target1: null, target2: null, riskPct, sizePct: 0, gapPct: Infinity, aligned: false, breakoutReady: false, tooExtended: false, valid: false, verdict: "数据不足，观望", reason: "当前周期缺少足够的价格或成交量数据。" };
+  const hasSignal = w && w.side === side && (side > 0 ? w.spring : w.upthrust);
+  let entry, stop;
+  if (!hasSignal) {
+    entry = side > 0 ? w.rangeHigh : w.rangeLow;
+    stop = side > 0 ? w.rangeLow : w.rangeHigh;
+  } else if (side > 0) {
+    entry = w.spring ? w.signalHigh : w.rangeHigh;
+    stop = w.spring ? w.signalLow - f.atr * 0.25 : w.rangeHigh - f.atr * 0.75;
+  } else {
+    entry = w.upthrust ? w.signalLow : w.rangeLow;
+    stop = w.upthrust ? w.signalHigh + f.atr * 0.25 : w.rangeLow + f.atr * 0.75;
+  }
+  const riskPerUnit = Math.abs(entry - stop);
+  const target1 = entry + side * riskPerUnit;
+  const target2 = entry + side * riskPerUnit * 2;
+  const sizePct = f.price > 0 && riskPerUnit > 0 ? riskPct * f.price / riskPerUnit : 0;
+  const gapPct = f.price > 0 ? Math.abs(entry - f.price) / f.price * 100 : Infinity;
+  const valid = Number.isFinite(entry) && entry > 0 && Number.isFinite(stop) && stop > 0 && Number.isFinite(riskPerUnit) && riskPerUnit > 0;
+  const aligned = hasSignal && valid;
+  const breakoutReady = side > 0 ? f.price >= entry : f.price <= entry;
+  const tooExtended = gapPct > 1.5;
+  let verdict = "等待区间边界确认";
+  let reason = `当前${w.event}；等待${side > 0 ? "收盘站上区间上沿" : "收盘跌破区间下沿"}再评估。`;
+  if (!valid) { verdict = "数据不足，观望"; reason = "无法构造有效的区间入场与止损。"; }
+  else if (!hasSignal) { verdict = "暂无同向威科夫信号，观望"; reason = `当前${w.event}；仅观察区间边界，不生成入场建议。`; }
+  else if (tooExtended) { verdict = "价格偏离，等待回测"; reason = `信号出现但距候选入场位 ${gapPct.toFixed(2)}%，超过 1.5% 追价阈值。`; }
+  else if (!breakoutReady) { verdict = "结构候选，等待触发"; reason = `${w.event}，等待价格${side > 0 ? "上破候选K线高点" : "下破候选K线低点"}确认。`; }
+  else { verdict = "结构已触发，仍需收盘确认"; reason = `${w.event}；当前价越过触发位，等待本周期收盘确认。`; }
+  return { side, entry, stop, riskPerUnit, target1, target2, riskPct, sizePct, gapPct, aligned, breakoutReady, tooExtended, valid, verdict, reason };
+}
+
+function openTrendForecast() {
+  const f = calcTrendForecast();
+  if (!f) { openTool("趋势预判", '<div class="empty">当前周期 K 线不足 60 根，暂时无法计算。</div>'); return; }
+  const dirLabel = f.dir > 0 ? "偏多" : f.dir < 0 ? "偏空" : "中性";
+  const sideClass = f.dir > 0 ? "up" : f.dir < 0 ? "down" : "muted";
+  const level = (label, value) => `<div class="deriv-card"><div><span>${label}</span><b>${fmt(value)}</b></div></div>`;
+  const strategy = state.trendStrategy || "turtle";
+  const wyckoff = calcWyckoffSetup(f);
+  const selectedSide = state.trendPlanSide || ((strategy === "wyckoff" && wyckoff && wyckoff.side) || (f.trend < 0 ? -1 : 1));
+  const riskPct = state.trendRiskPct || 1;
+  const plan = strategy === "wyckoff" ? buildWyckoffPlan(f, wyckoff, selectedSide, riskPct) : buildTrendPlan(f, selectedSide, riskPct, state.turtleSystem || 1);
+  const planHeading = strategy === "wyckoff" ? "威科夫结构计划" : "海龟趋势计划";
+  const strategyStatus = strategy === "wyckoff" ? (wyckoff ? wyckoff.event : "威科夫数据不足") : f.status;
+  const strategyReason = strategy === "wyckoff" ? (wyckoff ? `区间上沿 ${fmt(wyckoff.rangeHigh)} · 下沿 ${fmt(wyckoff.rangeLow)} · 量能 ${wyckoff.volumeRatio.toFixed(2)}×均量` : "缺少成交量或有效K线数据") : f.reason;
+  const entryName = strategy === "wyckoff" ? (selectedSide > 0 ? "结构确认入场位（多）" : "结构确认入场位（空）") : `入场触发（${plan.entryPeriod}根通道）`;
+  const executionNote = strategy === "wyckoff"
+    ? `观察结构：${wyckoff ? wyckoff.event : "数据不足"}；区间上沿 ${wyckoff ? fmt(wyckoff.rangeHigh) : "--"} / 下沿 ${wyckoff ? fmt(wyckoff.rangeLow) : "--"}；当前量能为近20根均量的 ${wyckoff ? wyckoff.volumeRatio.toFixed(2) : "--"} 倍。Spring/Upthrust 只作候选，必须等待候选K线高/低点突破确认。`
+    : `执行：System ${state.turtleSystem || 1}；N=ATR(20)，初始止损 2N；每浮盈 0.5N 可加一单位，最多 4 单位；退出为反向 ${plan.exitPeriod} 根通道，不设固定止盈。通道按当前图表周期K线根数适配。`;
+  const noTradeNote = strategy === "wyckoff"
+    ? "没有同向结构信号时，只把区间边界当观察位，不提前开仓；放量或假突破单独出现不能证明吸筹/派发。"
+    : "只有盘中突破但未收盘确认、价格距触发位超过 1.5%，或止损距离异常时观望。System 1 的前次交易盈亏过滤受可用历史长度限制，本工具不据此猜测跳过信号。";
+  openTool(`趋势预判 · ${escapeHtml(state.symbol)} · ${escapeHtml(f.tf)}`, `<div class="tool-intro"><b class="${strategy === "wyckoff" ? "muted" : sideClass}">${escapeHtml(strategyStatus)}</b><br>${escapeHtml(strategyReason)}<br>当前价 ${fmt(f.price)} · ATR(14) ${fmt(f.atr)}</div>
+    <div class="trend-plan-head"><b>${planHeading}</b><span class="muted">方向可选；仅提供计划，不会自动下单</span><div class="trend-plan-controls"><div class="ca-seg"><button type="button" data-trend-strategy="turtle" class="btn-ghost ${strategy === "turtle" ? "on" : ""}">海龟趋势</button><button type="button" data-trend-strategy="wyckoff" class="btn-ghost ${strategy === "wyckoff" ? "on" : ""}">威科夫</button></div>${strategy === "turtle" ? `<div class="ca-seg"><button type="button" data-turtle-system="1" class="btn-ghost ${(state.turtleSystem || 1) === 1 ? "on" : ""}">System 1</button><button type="button" data-turtle-system="2" class="btn-ghost ${(state.turtleSystem || 1) === 2 ? "on" : ""}">System 2</button></div>` : ""}<div class="ca-seg"><button type="button" data-trend-side="1" class="btn-ghost ${selectedSide > 0 ? "on" : ""}">做多</button><button type="button" data-trend-side="-1" class="btn-ghost ${selectedSide < 0 ? "on" : ""}">做空</button></div><label>单笔风险 <select id="trendRiskPct"><option value="0.5">0.5%</option><option value="1">1%</option><option value="1.5">1.5%</option><option value="2">2%</option></select></label></div></div>
+    <div class="trend-plan-summary"><b class="${plan.aligned && plan.valid ? (plan.side > 0 ? "up" : "down") : "muted"}">${escapeHtml(plan.verdict)}</b><span>${escapeHtml(plan.reason)}</span></div>
+    <div class="trend-level-grid">${level(entryName, plan.entry)}${level("初始止损", plan.stop)}${strategy === "turtle" ? `${level("下一单位加仓位（0.5N）", plan.addPrice)}${level(`退出通道（${plan.exitPeriod}根）`, plan.exitChannel)}` : `${level("第一止盈（1R）", plan.target1)}${level("第二止盈（2R）", plan.target2)}`}${level("单单位止损距离", plan.riskPerUnit)}${level("仓位名义 / 账户权益", `${plan.sizePct.toFixed(2)}%`)}</div>
+    <p class="bt-note">${executionNote} 仓位名义比例按账户权益风险 ${plan.riskPct}% ÷ 止损距离估算，不代表杠杆倍数；未计手续费、滑点、合约乘数和最小下单量，请自行核验。</p>
+    <p class="bt-note"><b>观望条件：</b>${noTradeNote}</p>
+    ${strategy === "turtle" ? `<div class="trend-level-grid">${level("20根突破触发（上）", f.hi20)}${level("20根突破触发（下）", f.lo20)}${level("55根突破触发（上）", f.hi55)}${level("55根突破触发（下）", f.lo55)}${level("多头退出通道（10根）", f.exitLong)}${level("空头退出通道（10根）", f.exitShort)}${level("多头退出通道（20根）", f.exitLong20)}${level("空头退出通道（20根）", f.exitShort20)}</div><p class="bt-note">海龟式规则：20/55根通道观察突破，10/20根通道作为退出参考；长度按当前图表周期的K线根数计算。</p>` : ""}
+    <label class="trend-forecast-toggle"><input type="checkbox" id="trendForecastToggle" ${state.trendForecastOn ? "checked" : ""}> 图上显示通道、退出位和 ATR 风险参考</label>`);
+  $("toolBody").querySelectorAll("[data-trend-side]").forEach(button => button.onclick = () => { state.trendPlanSide = Number(button.dataset.trendSide); state.trendForecastOn = true; setTrendLines(); openTrendForecast(); });
+  $("toolBody").querySelectorAll("[data-trend-strategy]").forEach(button => button.onclick = () => { state.trendStrategy = button.dataset.trendStrategy; state.trendForecastOn = true; setTrendLines(); openTrendForecast(); });
+  $("toolBody").querySelectorAll("[data-turtle-system]").forEach(button => button.onclick = () => { state.turtleSystem = Number(button.dataset.turtleSystem); state.trendForecastOn = true; setTrendLines(); openTrendForecast(); });
+  $("trendRiskPct").value = String(riskPct);
+  $("trendRiskPct").onchange = e => { state.trendRiskPct = Number(e.target.value); setTrendLines(); openTrendForecast(); };
+  $("trendForecastToggle").onchange = e => { state.trendForecastOn = e.target.checked; setTrendLines(); };
 }
 
 function openWhatIf() {
@@ -1666,7 +2004,7 @@ const SUB_TOGGLES = [
   ["macd", "MACD"], ["rsi", "RSI"], ["kdj", "KDJ"], ["adx", "ADX"], ["obv", "OBV"],
   ["cci", "CCI"], ["mfi", "MFI"], ["cmf", "CMF"], ["wr", "WR"], ["stochrsi", "StochRSI"],
   ["stoch", "随机"], ["ao", "AO"], ["trix", "TRIX"], ["uo", "UO"], ["vortex", "涡旋"],
-  ["chaikin", "蔡金"], ["squeeze", "挤压"], ["dpo", "DPO"],
+  ["chaikin", "蔡金"], ["squeeze", "挤压"], ["dpo", "DPO"], ["volume_ratio", "现货/合约比"],
 ];
 
 function renderToolbar() {
@@ -1721,6 +2059,13 @@ function bindUI() {
     };
   });
   $("chartTools").onclick = e => {
+    const vm = e.target.closest("[data-volume-mode]");
+    if (vm) {
+      state.volumeMode = vm.dataset.volumeMode;
+      renderChartTools();
+      if (state.chartData) renderChart();
+      return;
+    }
     const btn = e.target.closest("[data-chart-tool]");
     if (!btn || btn.disabled) return;
     const key = btn.dataset.chartTool;
@@ -1734,11 +2079,12 @@ function bindUI() {
     else if (key === "kc") state.overlays.keltner = !state.overlays.keltner;
     else if (key === "patterns") state.overlays.markers = !state.overlays.markers;
     else if (key === "div") state.chartTools.divergence = !state.chartTools.divergence;
-    else if (["reg50", "reg100", "reg200", "twoB"].includes(key)) state.chartTools[key] = !state.chartTools[key];
-    if (["ema", "kc", "patterns", "div", "reg50", "reg100", "reg200", "twoB"].includes(key) && state.chartData) renderChart();
+    else if (["reg50", "reg100", "reg200", "twoB", "mxwll", "smc"].includes(key)) state.chartTools[key] = !state.chartTools[key];
+    if (["ema", "kc", "patterns", "div", "reg50", "reg100", "reg200", "twoB", "mxwll", "smc"].includes(key) && state.chartData) renderChart();
     renderChartTools();
   };
   $("btnWhatIf").onclick = openWhatIf;
+  $("btnTrendForecast").onclick = openTrendForecast;
   $("btnLiqCalc").onclick = openLiqCalc;
   const newsToggle = $("newsToggle");
   if (newsToggle) {
@@ -2627,7 +2973,7 @@ function startPolling() {
   tick(loadLiqmap, 30000);
   tick(loadLiquidations, 60000);
   tick(loadHealth, 60000);
-  tick(loadNews, 30000);
+  tick(loadNews, 10000);
   tick(loadEvents, 300000);
   state.timers.push(setInterval(tickCountdown, 1000));
   document.addEventListener("visibilitychange", () => {

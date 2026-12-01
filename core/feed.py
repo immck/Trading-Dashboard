@@ -190,11 +190,12 @@ def base_symbol(pair: str) -> str:
     return pair[:-len(C.QUOTE)] if pair.endswith(C.QUOTE) else pair
 
 
-def _kv(symbol: str) -> dict:
+def _kv(symbol: str, source: str | None = None) -> dict:
     # Binance 合约最多 1500 根，现货最多 1000 根
-    limit = C.MAX_BARS if C.SOURCE == "futures" else min(C.MAX_BARS, 1000)
+    source = source or C.SOURCE
+    limit = C.MAX_BARS if source == "futures" else min(C.MAX_BARS, 1000)
     url = (f"{C.BINANCE_FUT}/fapi/v1/klines?symbol={symbol}&interval={{tf}}&limit={limit}"
-           if C.SOURCE == "futures"
+           if source == "futures"
            else f"{C.BINANCE_SPOT}/api/v3/klines?symbol={symbol}&interval={{tf}}&limit={limit}")
     return {"url": url, "limit": limit}
 
@@ -290,7 +291,7 @@ def _fetch_paged(url: str, need: int, limit: int):
     return rows[-need:]
 
 
-def klines(symbol: str, tf: str, force: bool = False, want: int | None = None) -> dict:
+def klines(symbol: str, tf: str, force: bool = False, want: int | None = None, source: str | None = None) -> dict:
     """取 K 线。带内存缓存 + 落盘兜底。
 
     want: 需要最近多少根（默认 config.BARS）。超过单次上限时自动向前翻页，
@@ -302,7 +303,8 @@ def klines(symbol: str, tf: str, force: bool = False, want: int | None = None) -
         from . import usstock
         return usstock.klines(strip_us(symbol), tf, force=force, want=want)
     pair = norm_symbol(symbol)
-    key = (pair, tf)
+    source = source or C.SOURCE
+    key = (pair, tf, source)
     need = min(int(want or C.BARS), PAGE_CAP)
     ttl = max(C.MIN_TTL, C.TIMEFRAMES[tf] // C.TTL_DIVISOR)
     now = time.time()
@@ -314,7 +316,7 @@ def klines(symbol: str, tf: str, force: bool = False, want: int | None = None) -
     if hit and not force and now - hit["at"] < ttl and len(hit["data"]["ts"]) >= need:
         return _slice_bars(hit["data"], need)
 
-    kv = _kv(pair)
+    kv = _kv(pair, source)
     url = kv["url"].format(tf=tf)
     try:
         rows = _fetch_paged(url, need, kv["limit"]) if need > kv["limit"] else get_json(url)
@@ -322,15 +324,16 @@ def klines(symbol: str, tf: str, force: bool = False, want: int | None = None) -
             raise RuntimeError("空 K 线")
         bars = _parse_klines(rows[-PAGE_CAP:])
         bars["stale"] = False
-        bars["source"] = C.SOURCE
+        bars["source"] = source
         with _lock:
             _cache[key] = {"at": now, "data": bars}
-        _save_disk(pair, tf, bars)
+        if source == C.SOURCE:
+            _save_disk(pair, tf, bars)
         return _slice_bars(bars, need)
     except Exception as e:  # noqa: BLE001
         if hit:
             return _slice_bars(hit["data"], need)
-        disk = _load_disk(pair, tf)
+        disk = _load_disk(pair, tf) if source == C.SOURCE else None
         if disk is not None:
             print(f"[feed] {pair} {tf} 用落盘快照: {e}", flush=True)
             return _slice_bars(disk, need)
