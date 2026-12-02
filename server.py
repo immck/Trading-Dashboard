@@ -17,7 +17,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from core import (ai, analysis, backtest, coinglass, config as C, event_impact, events, feed,
+from core import (ai, analysis, backtest, coinglass, config as C, event_impact, events, feed, screener,
                   indicators as I, liqmap, market, patterns as P, report)
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -309,6 +309,11 @@ def api_symbols_all(_q):
         return {"symbols": [], "error": str(e)}
 
 
+def api_screener(q):
+    """Binance listings, market caps, liquidity and sampled OI changes."""
+    return screener.scan(force=q.get("refresh", [""])[0] == "1")
+
+
 def api_liqmap(q):
     sym = q.get("symbol", ["BTC"])[0]
     rng = float(q.get("range", ["12"])[0])
@@ -362,6 +367,7 @@ def api_health(_q):
 ROUTES = {
     "/api/symbols": api_symbols,
     "/api/symbols/all": api_symbols_all,
+    "/api/screener": api_screener,
     "/api/news": api_news,
     "/api/events": api_events,
     "/api/liqmap": api_liqmap,

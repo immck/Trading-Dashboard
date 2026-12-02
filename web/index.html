@@ -61,12 +61,15 @@
       </button>
       <span class="pill warn" id="hdrStale" hidden>数据快照</span>
       <button class="btn-ai" id="btnReport">生成研判</button>
+      <button class="btn-ask" id="btnScreener" title="打开独立币种筛选页面">币种筛选</button>
       <button class="btn-ask" id="btnBacktest">回测校准</button>
       <button class="btn-ask" id="btnRefresh">刷 新</button>
     </div>
   </header>
 
-  <div class="main">
+  <section class="screener-page" id="screenerPage" hidden></section>
+
+  <div class="main" id="main">
 
     <!-- ==================== 左栏：研判 ==================== -->
     <aside class="ai-col" id="aiCol">

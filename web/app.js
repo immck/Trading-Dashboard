@@ -22,6 +22,7 @@ const state = {
   chartTools: { walls: false, reg50: false, reg100: false, reg200: false, divergence: false, twoB: false, mxwll: false, smc: false },
   newsItems: [], newsMarkers: false, selectedNews: null,
   events: [], eventTypes: {}, eventsOn: false, eventMapMode: false, volumeMode: "futures",
+  screenerData: null,
 };
 
 /* ---------------------------------------------------------------- 工具 */
@@ -1060,9 +1061,109 @@ function renderDerivStrip(s) {
 }
 
 function openTool(title, html) {
+  $("toolModal").querySelector(".tool-modal-box").classList.remove("wide");
   $("toolTitle").textContent = title;
   $("toolBody").innerHTML = html;
   showFloating($("toolModal"));
+}
+
+async function openScreener() {
+  document.body.classList.add("screener-mode");
+  $("main").hidden = true;
+  $("screenerPage").hidden = false;
+  $("screenerPage").innerHTML = '<div class="empty">正在加载 Binance 上架、成交量和 OI 数据…</div>';
+  try {
+    if (!state.screenerData) state.screenerData = await api("/api/screener");
+    renderScreener();
+  } catch (e) {
+    $("screenerPage").innerHTML = `<div class="empty">筛选数据加载失败：${escapeHtml(e.message)} <button class="btn-tool" id="screenerRetry">重试</button></div>`;
+    $("screenerRetry").onclick = () => { state.screenerData = null; openScreener(); };
+  }
+}
+
+function closeScreener() {
+  document.body.classList.remove("screener-mode");
+  $("screenerPage").hidden = true;
+  $("main").hidden = false;
+}
+
+function renderScreener() {
+  const data = state.screenerData;
+  if (!data) return;
+  const rows = data.rows || [];
+  const source = data.source || {};
+  const input = (id, label, placeholder) => `<label class="screen-field">${label}<input id="${id}" type="number" min="0" step="any" placeholder="${placeholder}"></label>`;
+  $("screenerPage").innerHTML = `<div class="screen-head"><div><div class="screen-eyebrow">BINANCE MARKET SCAN</div><h1>启动前观察</h1><div class="screen-subtitle">以已收盘 4 小时 K 线筛选蓄势代理信号</div></div><div><button class="btn-tool" id="screenClose">返回看板</button> <button class="btn-tool" id="screenRefresh">刷新数据</button></div></div>
+  <div class="screen-presets"><span>快速筛选</span><button class="btn-chip" data-screen-preset="all">全部币种</button><button class="btn-chip" data-screen-preset="acc">蓄势候选</button><button class="btn-chip" data-screen-preset="warm">量能升温</button><button class="btn-chip" data-screen-preset="breakout">突破确认</button></div><div class="screen-controls">
+    <label class="screen-field">上架范围<select id="screenListing"><option value="any">任一来源</option><option value="spot">Binance现货</option><option value="futures" selected>Binance合约</option><option value="alpha">Binance Alpha</option><option value="spot_futures">现货 + 合约</option></select></label>
+    ${input("screenCapMin", "市值下限 ($M)", "不限")}${input("screenCapMax", "市值上限 ($M)", "不限")}
+    ${input("screenVolMin", "24h成交额下限 ($M)", "不限")}
+    <label class="screen-field">最低蓄势分<select id="screenAcc"><option value="0">不限</option><option value="30">≥30</option><option value="50">≥50</option><option value="70">≥70</option></select></label>
+    <label class="screen-field">阶段<select id="screenPhase"><option value="any">不限</option><option value="蓄势观察">蓄势观察</option><option value="突破确认">突破确认</option></select></label>
+    <label class="screen-field">量能比<select id="screenVolRatio"><option value="0">不限</option><option value="1.2">≥1.2x</option><option value="1.5">≥1.5x</option><option value="2">≥2x</option></select></label>
+    <label class="screen-field">OI变化<select id="screenOi"><option value="any">不限</option><option value="10">绝对变化 ≥10%</option><option value="20">绝对变化 ≥20%</option><option value="30">绝对变化 ≥30%</option><option value="positive">增加 ≥10%</option><option value="negative">减少 ≥10%</option></select></label>
+    <label class="screen-field">排序<select id="screenSort"><option value="acc">蓄势分</option><option value="volume">24h成交额</option><option value="cap">市值</option><option value="oi">OI变化率</option><option value="buy">主动买占比</option></select></label>
+  </div>
+  <div class="bt-note">分数由区间收敛、主动买成交占比、温和量增及 OI 增长组成；突破确认单列，不属于启动前候选。公开数据无法识别“庄家”或证明吸筹，OI 也不代表方向；此分仅作观察排序，不构成买入信号。</div>
+  <div class="bt-note screen-status">数据状态：Alpha ${source.alpha_status === "ok" ? "正常" : "不可用"} · 市值 ${source.market_cap_status === "ok" ? "正常" : "不可用"} · 更新 ${new Date(data.updated_at * 1000).toLocaleString()}</div>
+  <div class="screen-table-wrap"><table class="tbl screen-table"><thead><tr><th>币种</th><th>蓄势分</th><th>阶段</th><th>20根振幅</th><th>主动买占比</th><th>近5根量比</th><th>OI 2h</th><th>上架</th><th>市值</th><th>24h合约量</th></tr></thead><tbody id="screenRows"></tbody></table></div>
+  <div class="bt-note" id="screenCount"></div>`;
+  $("screenClose").onclick = closeScreener;
+  $("screenRefresh").onclick = async () => {
+    const button = $("screenRefresh");
+    button.disabled = true;
+    button.textContent = "刷新中…";
+    try {
+      state.screenerData = await api("/api/screener?refresh=1");
+      renderScreener();
+    } catch (e) {
+      button.disabled = false;
+      button.textContent = "刷新失败，重试";
+      button.title = e.message;
+    }
+  };
+  const rerender = () => {
+    const val = id => $(id).value;
+    const minCap = Number(val("screenCapMin")) * 1e6, maxCap = Number(val("screenCapMax")) * 1e6;
+    const minVol = Number(val("screenVolMin")) * 1e6;
+    const listing = val("screenListing"), oi = val("screenOi");
+    let found = rows.filter(r => {
+      if (listing === "spot" && !r.spot || listing === "futures" && !r.futures || listing === "alpha" && !r.alpha || listing === "spot_futures" && !(r.spot && r.futures)) return false;
+      if (val("screenCapMin") && (r.market_cap == null || r.market_cap < minCap)) return false;
+      if (val("screenCapMax") && (r.market_cap == null || r.market_cap > maxCap)) return false;
+      if (val("screenVolMin") && r.total_volume < minVol) return false;
+      if (Number(val("screenAcc")) && (r.accumulation_score == null || r.accumulation_score < Number(val("screenAcc")))) return false;
+      if (val("screenPhase") !== "any" && r.phase !== val("screenPhase")) return false;
+      if (Number(val("screenVolRatio")) && (r.volume_ratio == null || r.volume_ratio < Number(val("screenVolRatio")))) return false;
+      if (oi === "positive" && !(r.oi_change_pct >= 10) || oi === "negative" && !(r.oi_change_pct <= -10)) return false;
+      if (["10", "20", "30"].includes(oi) && !(Math.abs(r.oi_change_pct || 0) >= Number(oi))) return false;
+      return true;
+    });
+    const sort = val("screenSort");
+    found.sort((a, b) => sort === "acc" ? (b.accumulation_score ?? -1) - (a.accumulation_score ?? -1) : sort === "buy" ? (b.taker_buy_pct ?? -1) - (a.taker_buy_pct ?? -1) : sort === "cap" ? (b.market_cap || -1) - (a.market_cap || -1) : sort === "oi" ? Math.abs(b.oi_change_pct || 0) - Math.abs(a.oi_change_pct || 0) : b.total_volume - a.total_volume);
+    $("screenRows").innerHTML = found.slice(0, 500).map(r => {
+      const listings = [r.spot && "现货", r.futures && "合约", r.alpha && "Alpha"].filter(Boolean).join(" / ");
+      const pctCell = n => n == null ? "--" : `${Number(n).toFixed(1)}%`;
+      const phaseClass = r.phase === "突破确认" ? "mid" : r.phase === "蓄势观察" ? "high" : "";
+      return `<tr data-screen-symbol="${escapeHtml(r.symbol)}"><td><button class="btn-ghost">${escapeHtml(r.symbol)}</button></td><td class="wild-score acc-score ${r.accumulation_score >= 50 ? "high" : r.accumulation_score >= 30 ? "mid" : ""}">${r.accumulation_score ?? "--"}</td><td class="${phaseClass}">${escapeHtml(r.phase || "--")}</td><td>${pctCell(r.range_pct)}</td><td>${pctCell(r.taker_buy_pct)}</td><td>${r.volume_ratio == null ? "--" : `${Number(r.volume_ratio).toFixed(2)}x`}</td><td class="${cls(r.oi_change_pct)}">${r.oi_change_pct == null ? "--" : pct(r.oi_change_pct)}</td><td>${listings || "--"}</td><td>${r.market_cap == null ? "--" : usd(r.market_cap)}</td><td>${usd(r.futures_volume)}</td></tr>`;
+    }).join("") || '<tr><td colspan="10" class="muted">没有符合条件的币种</td></tr>';
+    $("screenCount").textContent = `匹配 ${found.length} 个 / 数据全集 ${rows.length} 个；4 小时数据采样前 80 个合约 · 蓄势候选 ${rows.filter(r => r.accumulation_score >= 50 && r.phase === "蓄势观察").length} 个 · 突破确认 ${rows.filter(r => r.phase === "突破确认").length} 个`;
+  };
+  $("screenerPage").querySelectorAll(".screen-field input, .screen-field select").forEach(el => el.addEventListener("input", rerender));
+  $("screenerPage").querySelector(".screen-table").onclick = e => {
+    const row = e.target.closest("[data-screen-symbol]");
+    if (row) { closeScreener(); switchSymbol(row.dataset.screenSymbol); }
+  };
+  $("screenerPage").querySelectorAll("[data-screen-preset]").forEach(btn => btn.onclick = () => {
+    const preset = btn.dataset.screenPreset;
+    $("screenListing").value = preset === "all" ? "any" : "futures";
+    $("screenAcc").value = preset === "acc" || preset === "warm" ? "50" : "0";
+    $("screenPhase").value = preset === "breakout" ? "突破确认" : preset === "acc" ? "蓄势观察" : "any";
+    $("screenVolRatio").value = preset === "warm" ? "1.2" : "0";
+    $("screenSort").value = preset === "all" ? "volume" : "acc";
+    rerender();
+  });
+  rerender();
 }
 
 function calcTrendForecast() {
@@ -2085,6 +2186,7 @@ function bindUI() {
   };
   $("btnWhatIf").onclick = openWhatIf;
   $("btnTrendForecast").onclick = openTrendForecast;
+  $("btnScreener").onclick = openScreener;
   $("btnLiqCalc").onclick = openLiqCalc;
   const newsToggle = $("newsToggle");
   if (newsToggle) {
