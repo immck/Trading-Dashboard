@@ -1068,6 +1068,7 @@ function openTool(title, html) {
 }
 
 async function openScreener() {
+  try { localStorage.setItem("td:lastView", "screener"); } catch (e) { /* storage may be unavailable */ }
   document.body.classList.add("screener-mode");
   $("main").hidden = true;
   $("screenerPage").hidden = false;
@@ -1082,6 +1083,7 @@ async function openScreener() {
 }
 
 function closeScreener() {
+  try { localStorage.removeItem("td:lastView"); } catch (e) { /* storage may be unavailable */ }
   document.body.classList.remove("screener-mode");
   $("screenerPage").hidden = true;
   $("main").hidden = false;
@@ -1092,9 +1094,13 @@ function renderScreener() {
   if (!data) return;
   const rows = data.rows || [];
   const source = data.source || {};
+  let tableSort = null;
+  const sortLabel = key => ({ symbol: "币种", price: "现价", change: "24h涨幅", funding: "资金费率", acc: "蓄势分", range: "20根振幅", buy: "主动买占比", ratio: "近5根量比", oi: "OI 2h", cap: "市值", futuresVolume: "24h合约量", volume: "24h成交额" })[key] || key;
+  const sortHeader = (key, label) => `<th><button class="screen-sort" type="button" data-sort-key="${key}" aria-label="按${label}排序">${label}<span class="sort-indicator" aria-hidden="true">↕</span></button></th>`;
   const input = (id, label, placeholder) => `<label class="screen-field">${label}<input id="${id}" type="number" min="0" step="any" placeholder="${placeholder}"></label>`;
   $("screenerPage").innerHTML = `<div class="screen-head"><div><div class="screen-eyebrow">BINANCE MARKET SCAN</div><h1>启动前观察</h1><div class="screen-subtitle">以已收盘 4 小时 K 线筛选蓄势代理信号</div></div><div><button class="btn-tool" id="screenClose">返回看板</button> <button class="btn-tool" id="screenRefresh">刷新数据</button></div></div>
   <div class="screen-presets"><span>快速筛选</span><button class="btn-chip" data-screen-preset="all">全部币种</button><button class="btn-chip" data-screen-preset="acc">蓄势候选</button><button class="btn-chip" data-screen-preset="warm">量能升温</button><button class="btn-chip" data-screen-preset="breakout">突破确认</button></div><div class="screen-controls">
+    <label class="screen-field screen-search-field">搜索币种<input id="screenSearch" type="search" placeholder="输入币名或代码，如 MEME" autocomplete="off" spellcheck="false"></label>
     <label class="screen-field">上架范围<select id="screenListing"><option value="any">任一来源</option><option value="spot">Binance现货</option><option value="futures" selected>Binance合约</option><option value="alpha">Binance Alpha</option><option value="spot_futures">现货 + 合约</option></select></label>
     ${input("screenCapMin", "市值下限 ($M)", "不限")}${input("screenCapMax", "市值上限 ($M)", "不限")}
     ${input("screenVolMin", "24h成交额下限 ($M)", "不限")}
@@ -1102,11 +1108,13 @@ function renderScreener() {
     <label class="screen-field">阶段<select id="screenPhase"><option value="any">不限</option><option value="蓄势观察">蓄势观察</option><option value="突破确认">突破确认</option></select></label>
     <label class="screen-field">量能比<select id="screenVolRatio"><option value="0">不限</option><option value="1.2">≥1.2x</option><option value="1.5">≥1.5x</option><option value="2">≥2x</option></select></label>
     <label class="screen-field">OI变化<select id="screenOi"><option value="any">不限</option><option value="10">绝对变化 ≥10%</option><option value="20">绝对变化 ≥20%</option><option value="30">绝对变化 ≥30%</option><option value="positive">增加 ≥10%</option><option value="negative">减少 ≥10%</option></select></label>
-    <label class="screen-field">排序<select id="screenSort"><option value="acc">蓄势分</option><option value="volume">24h成交额</option><option value="cap">市值</option><option value="oi">OI变化率</option><option value="buy">主动买占比</option></select></label>
+    <label class="screen-field">排序<select id="screenSort"><option value="acc">蓄势分</option><option value="symbol">币种</option><option value="price">现价</option><option value="change">24h涨幅</option><option value="funding">资金费率</option><option value="range">20根振幅</option><option value="buy">主动买占比</option><option value="ratio">近5根量比</option><option value="oi">OI变化率</option><option value="cap">市值</option><option value="futuresVolume">24h合约量</option><option value="volume">24h成交额</option></select></label>
+    <section class="screen-recommend" id="screenRecommend" aria-live="polite"></section>
   </div>
+  <details class="screen-guide"><summary><span><b>筛选使用指南</b><small>推荐流程 · 指标解读 · 风险检查</small></span><span class="guide-toggle">展开指南</span></summary><div class="guide-content"><div class="guide-intro">目标是尽量在价格尚未明显加速时，找出值得继续观察的标的；公开行情无法确认“庄家吸筹”，筛选结果不是买入信号。</div><div class="guide-steps"><section><span class="guide-step-no">01</span><h2>先缩小币池</h2><p>选择“Binance合约”或“现货 + 合约”。Alpha 币流动性和数据覆盖可能较弱，单独观察。按策略设置市值范围，并设一个自己能接受的 24h 成交额下限。</p></section><section><span class="guide-step-no">02</span><h2>找启动前形态</h2><p>点“蓄势候选”，优先查看“蓄势观察”、蓄势分 ≥50 的币。再检查 20 根振幅是否收敛，价格是否仍在近期区间内；分数是代理指标，不代表确定性。</p></section><section><span class="guide-step-no">03</span><h2>核对量价与 OI</h2><p>量能比温和升到约 1.2–2x、主动买占比略高于 50%、OI 同步增加，可作为继续观察的组合线索。单独 OI 上升只表示未平仓合约增加，不说明方向；还要看价格是否横盘、资金费率是否拥挤。</p></section><section><span class="guide-step-no">04</span><h2>等确认，不追急拉</h2><p>若价格放量突破区间，可切到“突破确认”复核；突破后等待回踩守住原阻力再评估。若短时间已大幅拉升、OI 急增或费率极端，先避免追高，等待波动收敛和新的结构。</p></section></div><div class="guide-check"><b>快速复核</b><span>流动性够用</span><span>振幅收敛</span><span>量能温和抬升</span><span>OI 与价格结构相符</span><span>费率未过度拥挤</span><span>预先写好失效位与仓位</span></div></div></details>
   <div class="bt-note">分数由区间收敛、主动买成交占比、温和量增及 OI 增长组成；突破确认单列，不属于启动前候选。公开数据无法识别“庄家”或证明吸筹，OI 也不代表方向；此分仅作观察排序，不构成买入信号。</div>
   <div class="bt-note screen-status">数据状态：Alpha ${source.alpha_status === "ok" ? "正常" : "不可用"} · 市值 ${source.market_cap_status === "ok" ? "正常" : "不可用"} · 更新 ${new Date(data.updated_at * 1000).toLocaleString()}</div>
-  <div class="screen-table-wrap"><table class="tbl screen-table"><thead><tr><th>币种</th><th>蓄势分</th><th>阶段</th><th>20根振幅</th><th>主动买占比</th><th>近5根量比</th><th>OI 2h</th><th>上架</th><th>市值</th><th>24h合约量</th></tr></thead><tbody id="screenRows"></tbody></table></div>
+  <div class="screen-table-wrap"><table class="tbl screen-table"><thead><tr>${sortHeader("symbol", "币种")}${sortHeader("price", "现价")}${sortHeader("change", "24h涨幅")}${sortHeader("funding", "资金费率")}${sortHeader("acc", "蓄势分")}<th>阶段</th>${sortHeader("range", "20根振幅")}${sortHeader("buy", "主动买占比")}${sortHeader("ratio", "近5根量比")}${sortHeader("oi", "OI 2h")}<th>上架</th>${sortHeader("cap", "市值")}${sortHeader("futuresVolume", "24h合约量")}</tr></thead><tbody id="screenRows"></tbody></table></div>
   <div class="bt-note" id="screenCount"></div>`;
   $("screenClose").onclick = closeScreener;
   $("screenRefresh").onclick = async () => {
@@ -1127,7 +1135,9 @@ function renderScreener() {
     const minCap = Number(val("screenCapMin")) * 1e6, maxCap = Number(val("screenCapMax")) * 1e6;
     const minVol = Number(val("screenVolMin")) * 1e6;
     const listing = val("screenListing"), oi = val("screenOi");
+    const query = val("screenSearch").trim().toUpperCase();
     let found = rows.filter(r => {
+      if (query && !String(r.symbol || "").toUpperCase().includes(query)) return false;
       if (listing === "spot" && !r.spot || listing === "futures" && !r.futures || listing === "alpha" && !r.alpha || listing === "spot_futures" && !(r.spot && r.futures)) return false;
       if (val("screenCapMin") && (r.market_cap == null || r.market_cap < minCap)) return false;
       if (val("screenCapMax") && (r.market_cap == null || r.market_cap > maxCap)) return false;
@@ -1139,28 +1149,83 @@ function renderScreener() {
       if (["10", "20", "30"].includes(oi) && !(Math.abs(r.oi_change_pct || 0) >= Number(oi))) return false;
       return true;
     });
-    const sort = val("screenSort");
-    found.sort((a, b) => sort === "acc" ? (b.accumulation_score ?? -1) - (a.accumulation_score ?? -1) : sort === "buy" ? (b.taker_buy_pct ?? -1) - (a.taker_buy_pct ?? -1) : sort === "cap" ? (b.market_cap || -1) - (a.market_cap || -1) : sort === "oi" ? Math.abs(b.oi_change_pct || 0) - Math.abs(a.oi_change_pct || 0) : b.total_volume - a.total_volume);
+    const recs = found.filter(r => r.phase === "蓄势观察" && r.accumulation_score >= 50 &&
+      r.range_pct != null && r.range_pct <= 20 && r.volume_ratio != null && r.volume_ratio >= 1.05 && r.volume_ratio <= 2.5 &&
+      r.taker_buy_pct != null && r.taker_buy_pct >= 51 && r.taker_buy_pct <= 60 &&
+      r.oi_change_pct != null && r.oi_change_pct >= 1 && r.oi_change_pct <= 20 &&
+      r.change_24h_pct != null && r.change_24h_pct >= -20 && r.change_24h_pct <= 25 &&
+      r.funding_rate != null && Math.abs(r.funding_rate) <= 0.001).sort((a, b) =>
+        (b.accumulation_score - a.accumulation_score) || (a.range_pct - b.range_pct) || b.volume_ratio - a.volume_ratio);
+    $("screenRecommend").innerHTML = `<div class="recommend-head"><b>策略推荐 <small>非必中</small></b><span>${recs.length} 个符合</span></div><div class="recommend-list">${recs.slice(0, 3).map(r => `<button type="button" class="recommend-item" data-screen-symbol="${escapeHtml(r.symbol)}" title="打开 ${escapeHtml(r.symbol)} K 线"><span class="recommend-top"><b>${escapeHtml(r.symbol)}</b><strong>${r.accumulation_score} 分</strong></span><span class="recommend-metrics">振幅 ${Number(r.range_pct).toFixed(1)}% · 量比 ${Number(r.volume_ratio).toFixed(2)}x</span><span class="recommend-metrics">买占比 ${Number(r.taker_buy_pct).toFixed(1)}% · OI ${pct(r.oi_change_pct)}</span></button>`).join("") || `<div class="recommend-empty">当前筛选下没有满足组合条件的币，不为凑数放宽标准。</div>`}</div><small class="recommend-note">规则：蓄势观察 · 分≥50 · 振幅≤20% · 温和量增 · 主动买与 OI 同增 · 涨幅/费率不过热。仅作观察排序，不是买入信号。</small>`;
+    const sort = tableSort || { key: val("screenSort"), direction: "desc" };
+    const sortValue = r => ({
+      symbol: r.symbol,
+      price: r.price,
+      change: r.change_24h_pct,
+      funding: r.funding_rate,
+      acc: r.accumulation_score,
+      range: r.range_pct,
+      buy: r.taker_buy_pct,
+      ratio: r.volume_ratio,
+      oi: r.oi_change_pct,
+      cap: r.market_cap,
+      volume: r.total_volume,
+      futuresVolume: r.futures_volume,
+    })[sort.key];
+    found.sort((a, b) => {
+      const av = sortValue(a), bv = sortValue(b);
+      if (av == null && bv == null) return a.symbol.localeCompare(b.symbol);
+      if (av == null) return 1;
+      if (bv == null) return -1;
+      const delta = (typeof av === "string" ? av.localeCompare(bv) : Number(av) - Number(bv)) * (sort.direction === "asc" ? 1 : -1);
+      return delta || a.symbol.localeCompare(b.symbol);
+    });
     $("screenRows").innerHTML = found.slice(0, 500).map(r => {
       const listings = [r.spot && "现货", r.futures && "合约", r.alpha && "Alpha"].filter(Boolean).join(" / ");
       const pctCell = n => n == null ? "--" : `${Number(n).toFixed(1)}%`;
       const phaseClass = r.phase === "突破确认" ? "mid" : r.phase === "蓄势观察" ? "high" : "";
-      return `<tr data-screen-symbol="${escapeHtml(r.symbol)}"><td><button class="btn-ghost">${escapeHtml(r.symbol)}</button></td><td class="wild-score acc-score ${r.accumulation_score >= 50 ? "high" : r.accumulation_score >= 30 ? "mid" : ""}">${r.accumulation_score ?? "--"}</td><td class="${phaseClass}">${escapeHtml(r.phase || "--")}</td><td>${pctCell(r.range_pct)}</td><td>${pctCell(r.taker_buy_pct)}</td><td>${r.volume_ratio == null ? "--" : `${Number(r.volume_ratio).toFixed(2)}x`}</td><td class="${cls(r.oi_change_pct)}">${r.oi_change_pct == null ? "--" : pct(r.oi_change_pct)}</td><td>${listings || "--"}</td><td>${r.market_cap == null ? "--" : usd(r.market_cap)}</td><td>${usd(r.futures_volume)}</td></tr>`;
-    }).join("") || '<tr><td colspan="10" class="muted">没有符合条件的币种</td></tr>';
+      const price = r.price == null ? "--" : Number(r.price).toLocaleString(undefined, { maximumSignificantDigits: 8 });
+      const changeClass = r.change_24h_pct == null ? "muted" : r.change_24h_pct > 0 ? "up" : r.change_24h_pct < 0 ? "down" : "muted";
+      const fundingClass = r.funding_rate == null ? "muted" : r.funding_rate > 0 ? "down" : r.funding_rate < 0 ? "up" : "muted";
+      const funding = r.funding_rate == null ? "--" : `${(r.funding_rate * 100).toFixed(4)}%`;
+      return `<tr><td><button class="btn-ghost screen-symbol-link" data-screen-symbol="${escapeHtml(r.symbol)}" title="打开 ${escapeHtml(r.symbol)} K 线">${escapeHtml(r.symbol)}</button></td><td>${price}</td><td class="${changeClass}">${pctCell(r.change_24h_pct)}</td><td class="${fundingClass}" title="当前资金费率；正费率通常多头付空头，负费率通常空头付多头">${funding}</td><td class="wild-score acc-score ${r.accumulation_score >= 50 ? "high" : r.accumulation_score >= 30 ? "mid" : ""}">${r.accumulation_score ?? "--"}</td><td class="${phaseClass}">${escapeHtml(r.phase || "--")}</td><td>${pctCell(r.range_pct)}</td><td>${pctCell(r.taker_buy_pct)}</td><td>${r.volume_ratio == null ? "--" : `${Number(r.volume_ratio).toFixed(2)}x`}</td><td class="${cls(r.oi_change_pct)}">${r.oi_change_pct == null ? "--" : pct(r.oi_change_pct)}</td><td>${listings || "--"}</td><td>${r.market_cap == null ? "--" : usd(r.market_cap)}</td><td>${r.futures_volume == null ? "--" : usd(r.futures_volume)}</td></tr>`;
+    }).join("") || '<tr><td colspan="13" class="muted">没有符合条件的币种</td></tr>';
     $("screenCount").textContent = `匹配 ${found.length} 个 / 数据全集 ${rows.length} 个；4 小时数据采样前 80 个合约 · 蓄势候选 ${rows.filter(r => r.accumulation_score >= 50 && r.phase === "蓄势观察").length} 个 · 突破确认 ${rows.filter(r => r.phase === "突破确认").length} 个`;
+    $("screenerPage").querySelectorAll("[data-sort-key]").forEach(button => {
+      const active = sort.key === button.dataset.sortKey;
+      button.classList.toggle("active", active);
+      button.querySelector(".sort-indicator").textContent = active ? sort.direction === "asc" ? "↑" : "↓" : "↕";
+      button.title = `按${sortLabel(button.dataset.sortKey)}${active && sort.direction === "desc" ? "升序" : "降序"}排列`;
+    });
   };
-  $("screenerPage").querySelectorAll(".screen-field input, .screen-field select").forEach(el => el.addEventListener("input", rerender));
-  $("screenerPage").querySelector(".screen-table").onclick = e => {
+  $("screenerPage").querySelectorAll(".screen-field input, .screen-field select").forEach(el => el.addEventListener("input", () => {
+    if (el.id !== "screenSort") $("screenerPage").querySelectorAll("[data-screen-preset]").forEach(btn => btn.classList.remove("active"));
+    rerender();
+  }));
+  $("screenSort").addEventListener("change", () => {
+    tableSort = { key: $("screenSort").value, direction: "desc" };
+    rerender();
+  });
+  $("screenerPage").querySelectorAll("[data-sort-key]").forEach(button => button.addEventListener("click", () => {
+    const key = button.dataset.sortKey;
+    const current = tableSort || { key: $("screenSort").value, direction: "desc" };
+    tableSort = { key, direction: current.key === key && current.direction === "desc" ? "asc" : "desc" };
+    $("screenSort").value = key;
+    rerender();
+  }));
+  $("screenerPage").onclick = e => {
     const row = e.target.closest("[data-screen-symbol]");
     if (row) { closeScreener(); switchSymbol(row.dataset.screenSymbol); }
   };
   $("screenerPage").querySelectorAll("[data-screen-preset]").forEach(btn => btn.onclick = () => {
     const preset = btn.dataset.screenPreset;
+    $("screenerPage").querySelectorAll("[data-screen-preset]").forEach(item => item.classList.toggle("active", item === btn));
     $("screenListing").value = preset === "all" ? "any" : "futures";
     $("screenAcc").value = preset === "acc" || preset === "warm" ? "50" : "0";
     $("screenPhase").value = preset === "breakout" ? "突破确认" : preset === "acc" ? "蓄势观察" : "any";
     $("screenVolRatio").value = preset === "warm" ? "1.2" : "0";
-    $("screenSort").value = preset === "all" ? "volume" : "acc";
+    $("screenSort").value = preset === "all" ? "futuresVolume" : "acc";
+    tableSort = null;
     rerender();
   });
   rerender();
@@ -1459,6 +1524,9 @@ function renderQuote(s) {
   const chg = num(s.change_pct);
   const imb = s.imbalance || {};
   const items = [];
+  const symbol = escapeHtml(state.symbol || "");
+  const marketLabel = state.market === "us" ? "美股" : "USDT";
+  items.push(`<span class="q-identity" title="当前交易标的"><b>${symbol}</b><small>${marketLabel}</small></span>`);
   items.push(`<span class="q-price ${cls(chg)}" id="qPrice">${fmt(s.price)}</span>`);
   items.push(`<span class="q-change ${cls(chg)}">${pct(chg)}</span>`);
   items.push(`<span class="q-sep"></span>`);
@@ -3219,7 +3287,10 @@ async function boot() {
   loadAllSymbols();
   loadHealth();
   loadNews();
-  await Promise.all([loadSnapshot(), loadChart(false), loadMTF(), loadLiqmap(), loadLiquidations()]);
+  let lastView = "";
+  try { lastView = localStorage.getItem("td:lastView") || ""; } catch (e) { /* storage may be unavailable */ }
+  const restoreScreener = lastView === "screener" ? openScreener() : Promise.resolve();
+  await Promise.all([loadSnapshot(), loadChart(false), loadMTF(), loadLiqmap(), loadLiquidations(), restoreScreener]);
   await loadEvents();
   startPolling();
 }

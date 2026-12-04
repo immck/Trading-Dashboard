@@ -94,8 +94,13 @@ def _fetch():
                  and s.get("contractType") == "PERPETUAL"}
     spot_tickers = feed.get_json(f"{C.BINANCE_SPOT}/api/v3/ticker/24hr", retries=1, timeout=25)
     fut_tickers = feed.get_json(f"{C.BINANCE_FUT}/fapi/v1/ticker/24hr", retries=1, timeout=25)
+    try:
+        funding_tickers = feed.get_json(f"{C.BINANCE_FUT}/fapi/v1/premiumIndex", retries=1, timeout=20)
+    except Exception:  # noqa: BLE001
+        funding_tickers = []
     spot_map = {x.get("symbol"): x for x in spot_tickers if x.get("symbol") in spot_pairs}
     fut_map = {x.get("symbol"): x for x in fut_tickers if x.get("symbol") in fut_pairs}
+    funding_map = {x.get("symbol"): x for x in funding_tickers if x.get("symbol") in fut_pairs}
 
     alpha_bases = set()
     alpha_status = "ok"
@@ -131,19 +136,27 @@ def _fetch():
         row = rows_by_base.setdefault(base, {"symbol": base, "market_cap": caps.get(base), "spot": False,
                                                "futures": False, "alpha": base in alpha_bases,
                                                "spot_volume": 0.0, "futures_volume": 0.0,
-                                               "oi_change_pct": None, "oi_anomaly": False})
+                                               "oi_change_pct": None, "oi_anomaly": False,
+                                               "price": None, "change_24h_pct": None, "funding_rate": None})
         if pair in spot_map:
             row["spot"] = True
             row["spot_volume"] = max(row["spot_volume"], _safe_float(spot_map[pair].get("quoteVolume")) or 0)
+            if row["price"] is None:
+                row["price"] = _safe_float(spot_map[pair].get("lastPrice"))
+                row["change_24h_pct"] = _safe_float(spot_map[pair].get("priceChangePercent"))
         if pair in fut_map:
             row["futures"] = True
             row["futures_pair"] = pair
             row["futures_volume"] = max(row["futures_volume"], _safe_float(fut_map[pair].get("quoteVolume")) or 0)
+            row["price"] = _safe_float(fut_map[pair].get("lastPrice"))
+            row["change_24h_pct"] = _safe_float(fut_map[pair].get("priceChangePercent"))
+            row["funding_rate"] = _safe_float((funding_map.get(pair) or {}).get("lastFundingRate"))
 
     for base in alpha_bases:
         rows_by_base.setdefault(base, {"symbol": base, "market_cap": caps.get(base), "spot": False,
                                        "futures": False, "alpha": True, "spot_volume": 0.0,
-                                       "futures_volume": 0.0, "oi_change_pct": None, "oi_anomaly": False})
+                                       "futures_volume": 0.0, "oi_change_pct": None, "oi_anomaly": False,
+                                       "price": None, "change_24h_pct": None, "funding_rate": None})
 
     futures = sorted((r for r in rows_by_base.values() if r["futures"]), key=lambda r: -r["futures_volume"])
     # Bound the public-data fanout; the busiest 120 contracts are the useful screening universe.
